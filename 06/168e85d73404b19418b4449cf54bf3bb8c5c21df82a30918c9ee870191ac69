@@ -1,0 +1,40 @@
+.gitignore
+  s_85f9fee5d7c889::t_623dc44b717a55 1-33
+  s_85f9fee5d7c889::t_2611383df08bff 34-36
+.gitattributes
+  s_85f9fee5d7c889::t_623dc44b717a55 1-2
+mvnw.cmd
+  s_85f9fee5d7c889::t_623dc44b717a55 1-189
+pom.xml
+  s_85f9fee5d7c889::t_5f4047ad728e56 31-34,89-94,98-114
+  s_85f9fee5d7c889::t_623dc44b717a55 1-10,12-30,35-88,95-97,115-170
+  s_85f9fee5d7c889::t_539c04c8d4fa3a 11
+src/main/resources/application.properties
+  s_85f9fee5d7c889::t_2611383df08bff 5-11
+  s_85f9fee5d7c889::t_623dc44b717a55 1
+  s_85f9fee5d7c889::t_a6d8151359c8e5 2-4
+src/test/java/io/github/v4runsharma/MoneyFollowsApplicationTests.java
+  s_85f9fee5d7c889::t_539c04c8d4fa3a 1-13
+mvnw
+  s_85f9fee5d7c889::t_623dc44b717a55 1-295
+.mvn/wrapper/maven-wrapper.properties
+  s_85f9fee5d7c889::t_623dc44b717a55 1-3
+src/main/java/io/github/v4runsharma/MoneyFollowsApplication.java
+  s_85f9fee5d7c889::t_539c04c8d4fa3a 1-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "06168e85d73404b19418b4449cf54bf3bb8c5c21df82a30918c9ee870191ac69",
+  "prompts": {},
+  "sessions": {
+    "s_85f9fee5d7c889": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "177a082e-6ba3-4f33-976d-941ef910acda",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "V4run-Sharma <sharmavarun.1912@gmail.com>"
+    }
+  }
+}
