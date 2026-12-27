@@ -1,0 +1,49 @@
+.mvn/settings.xml
+  s_49c8e66334db88::t_4fa6c03fa39080 1-5
+.mvn/maven.config
+  s_49c8e66334db88::t_4fa6c03fa39080 1-2
+docs/stage-1/HLD.md
+  s_49c8e66334db88::t_1d40ab0109bce5 54
+pom.xml
+  s_49c8e66334db88::t_cc56d568a1e5ce 38-41,46-53,71-75,91-95,101-115,168-179
+src/main/java/io/github/v4runsharma/shared/ApiExceptionHandler.java
+  s_49c8e66334db88::t_886cb6f84d4798 1-70
+src/main/java/io/github/v4runsharma/shared/DomainException.java
+  s_49c8e66334db88::t_332dd4e50d0822 1-17
+src/main/java/io/github/v4runsharma/shared/ErrorCode.java
+  s_49c8e66334db88::t_00a9ca04fc58c4 1-29
+src/main/java/io/github/v4runsharma/shared/Money.java
+  s_49c8e66334db88::t_d5cbee79735bd6 1-38
+src/main/java/io/github/v4runsharma/shared/package-info.java
+  s_49c8e66334db88::t_afc4fc21f06c14 1-5
+src/main/resources/application.properties
+  s_49c8e66334db88::t_ca300bc8fa85ce 9-14
+src/main/resources/db/migration/V1__event_publication.sql
+  s_49c8e66334db88::t_4fabc55f0d3e89 1-11
+src/test/java/io/github/v4runsharma/ApplicationIT.java
+  s_49c8e66334db88::t_e0c39686818869 1-31
+src/test/java/io/github/v4runsharma/ModularityTest.java
+  s_49c8e66334db88::t_48c5998d9c87cf 4,6,9-10
+src/test/java/io/github/v4runsharma/TestcontainersConfiguration.java
+  s_49c8e66334db88::t_8dfddaa0966e8c 1-18
+src/test/java/io/github/v4runsharma/shared/ApiExceptionHandlerTest.java
+  s_49c8e66334db88::t_8c6786aaa61399 1-76
+src/test/java/io/github/v4runsharma/shared/MoneyTest.java
+  s_49c8e66334db88::t_7e98bf6e1c8a02 1-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "bc453dfe1266f1b9bed4a0435ceb1af455f35f3249b958a52637e999da1c459e",
+  "prompts": {},
+  "sessions": {
+    "s_49c8e66334db88": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c1ee3589-84de-4853-babd-da5b049fa48f",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "V4run-Sharma <sharmavarun.1912@gmail.com>"
+    }
+  }
+}
