@@ -6,6 +6,10 @@ import org.springframework.http.HttpStatus;
 public enum ErrorCode {
 
   VALIDATION_FAILED(HttpStatus.BAD_REQUEST, "The request is not valid."),
+  UNAUTHENTICATED(HttpStatus.UNAUTHORIZED, "Log in to continue."),
+  BAD_CREDENTIALS(HttpStatus.UNAUTHORIZED, "The email or password is wrong."),
+  FORBIDDEN(HttpStatus.FORBIDDEN, "You are not allowed to do this."),
+  EMAIL_TAKEN(HttpStatus.CONFLICT, "An account with this email already exists."),
   CURRENCY_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, "The currencies do not match."),
   BUSY(HttpStatus.SERVICE_UNAVAILABLE, "The system is busy. Try again."),
   INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "Something went wrong.");
