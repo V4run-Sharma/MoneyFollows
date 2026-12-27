@@ -1,0 +1,50 @@
+src/test/java/io/github/v4runsharma/OwnershipIT.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-134
+src/main/java/io/github/v4runsharma/accounts/package-info.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-5
+src/main/java/io/github/v4runsharma/accounts/internal/AccountService.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-76
+src/test/java/io/github/v4runsharma/SecurityIT.java
+  s_adf99f953ce07f::t_3bd5f382151848 29-30,38,44,53,65,81,83,93,97,105,112,120,123,133
+  s_adf99f953ce07f::t_130277e6766d62 132
+src/main/java/io/github/v4runsharma/accounts/internal/AccountResponse.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-16
+src/test/java/io/github/v4runsharma/accounts/internal/AccountTest.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-54
+src/main/java/io/github/v4runsharma/shared/ErrorCode.java
+  s_adf99f953ce07f::t_3bd5f382151848 12-14
+src/main/java/io/github/v4runsharma/accounts/internal/AccountRepository.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-24
+src/main/java/io/github/v4runsharma/accounts/internal/Account.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-100
+src/main/java/io/github/v4runsharma/accounts/internal/AccountType.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-6
+src/main/resources/db/migration/V3__accounts.sql
+  s_adf99f953ce07f::t_3bd5f382151848 1-15
+src/test/java/io/github/v4runsharma/TestBrowser.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-104
+src/main/java/io/github/v4runsharma/accounts/internal/AccountNumberGenerator.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-36
+src/main/java/io/github/v4runsharma/accounts/internal/AccountController.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-63
+src/test/java/io/github/v4runsharma/accounts/internal/AccountNumberGeneratorTest.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-30
+src/main/java/io/github/v4runsharma/accounts/internal/AccountStatus.java
+  s_adf99f953ce07f::t_3bd5f382151848 1-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "cd4001cd4b7fd4d155d58f27cc201aef6ba39ee05949dc5c7f9bd740b64ef6d5",
+  "prompts": {},
+  "sessions": {
+    "s_adf99f953ce07f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1f775b20-0b04-4328-8c58-26736bb2ef6a",
+        "model": "claude-sonnet-5-6"
+      },
+      "human_author": "V4run-Sharma <sharmavarun.1912@gmail.com>"
+    }
+  }
+}
