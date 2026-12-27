@@ -51,7 +51,7 @@ The dashboard and the backend live in separate repos and are built and released 
 - **Development:** Vite proxies `/api` to port 8080.
 - **Production:** a reverse proxy serves the dashboard files and forwards `/api` to the backend.
 
-The OpenAPI spec published by the backend is the contract between the two. Because they are released separately, API changes must keep the current dashboard working.
+The API section of the [LLD](LLD.md#7-api) is the contract between the two. Because they are released separately, API changes must keep the current dashboard working.
 
 ## 4. Modules
 
