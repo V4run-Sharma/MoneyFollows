@@ -1,0 +1,394 @@
+# Stage 1: Low-Level Design
+
+How each part is built. Related: [HLD](HLD.md) · [ERD](ERD.md) · [UML](UML.md)
+
+Paths below are under `io.github.v4runsharma`. Imports are left out of the code.
+
+## 1. Packages
+
+```text
+shared/                      Money, CurrentUser, Role, DomainException, ApiExceptionHandler
+customers/                   Customers (interface), CustomerView
+  internal/                  Customer, CustomerRepository, CustomerService
+identity/
+  internal/                  User, UserRepository, UserPrincipal, RegistrationService,
+                             AuthController, SecurityConfig, AdminSeeder
+accounts/                    AccountDirectory, AccountPostings (interfaces)
+  internal/                  Account, AccountRepository, AccountService,
+                             AccountNumberGenerator, AccountController
+transactions/                TransactionPosted (event), TransactionType
+  internal/                  Transaction, TransactionEntry, IdempotencyKey, repositories,
+                             MoneyMovementService, PostingService, IdempotencyService,
+                             TransactionQueryService, controllers
+```
+
+- `shared` is marked `@ApplicationModule(type = Type.OPEN)`.
+- Controllers convert and validate input, then call one service method. They hold no business rules.
+- Entities never leave their module. Responses are records.
+
+## 2. Shared types
+
+```java
+public record Money(BigDecimal amount, Currency currency) {
+
+  public Money {
+    // Throws ArithmeticException if there are more decimals than the currency allows
+    amount = amount.setScale(currency.getDefaultFractionDigits(), RoundingMode.UNNECESSARY);
+  }
+
+  public Money plus(Money other) {
+    requireSameCurrency(other);
+    return new Money(amount.add(other.amount), currency);
+  }
+
+  public Money minus(Money other) {
+    requireSameCurrency(other);
+    return new Money(amount.subtract(other.amount), currency);
+  }
+
+  public boolean isLessThan(Money other) {
+    requireSameCurrency(other);
+    return amount.compareTo(other.amount) < 0;
+  }
+
+  private void requireSameCurrency(Money other) {
+    if (!currency.equals(other.currency)) {
+      throw new DomainException(ErrorCode.CURRENCY_MISMATCH);
+    }
+  }
+}
+```
+
+The constructor always sets the same scale, so `equals` is safe on `Money`, even though it is not on a raw `BigDecimal`.
+
+`CurrentUser(UUID userId, Role role, UUID customerId)` is the logged-in user. `customerId` is null for admins. Controllers receive it with `@AuthenticationPrincipal(expression = "currentUser")`, so no module depends on `identity`.
+
+## 3. Customers and identity
+
+**Registration** (`RegistrationService.register`, one transaction):
+
+1. Trim the email and convert it to lower case.
+2. Create the customer through `Customers`, then the user with a hashed password.
+3. Flush. If a unique constraint on email fails, throw `EMAIL_TAKEN`.
+
+Passwords must be at least 12 characters and at most 72 bytes, which is BCrypt's limit.
+
+**Security configuration:**
+
+```java
+@Bean
+SecurityFilterChain api(HttpSecurity http) throws Exception {
+  return http
+      .authorizeHttpRequests(auth -> auth
+          .requestMatchers(HttpMethod.POST, "/api/v1/auth/register").permitAll()
+          .requestMatchers("/actuator/health").permitAll()
+          .anyRequest().authenticated())
+      .csrf(csrf -> csrf.spa())
+      .formLogin(form -> form
+          .loginProcessingUrl("/api/v1/auth/login")
+          .usernameParameter("email")
+          .successHandler((req, res, auth) -> res.setStatus(204))
+          .failureHandler((req, res, ex) -> problems.write(res, ErrorCode.BAD_CREDENTIALS))
+          .permitAll())
+      .logout(logout -> logout
+          .logoutUrl("/api/v1/auth/logout")
+          .logoutSuccessHandler((req, res, auth) -> res.setStatus(204)))
+      .exceptionHandling(ex -> ex
+          .authenticationEntryPoint((req, res, e) -> problems.write(res, ErrorCode.UNAUTHENTICATED))
+          .accessDeniedHandler((req, res, e) -> problems.write(res, ErrorCode.FORBIDDEN)))
+      .build();
+}
+```
+
+- `problems` is a small helper in `shared` that writes a `ProblemDetail` as JSON.
+- Login uses Spring's form login, so the body is `application/x-www-form-urlencoded` with `email` and `password`. In return, Spring handles the new session id and new CSRF token.
+- Every `POST` and `PATCH`, including login and register, needs the `X-XSRF-TOKEN` header. The dashboard first calls `GET /auth/me`, which sets the `XSRF-TOKEN` cookie even when it returns 401.
+- Role checks sit on controller methods, for example `@PreAuthorize("hasRole('ADMIN')")`, with `@EnableMethodSecurity` switched on.
+- `AdminSeeder` creates an admin only if `moneyfollows.admin.email` and `moneyfollows.admin.password` are set. Set them only in the git-ignored `application-local.properties`.
+
+## 4. Accounts
+
+**Interfaces for other modules:**
+
+```java
+public interface AccountDirectory {
+
+  /** Throws ACCOUNT_NOT_FOUND unless the user is an admin or owns the account. */
+  void requireReadable(UUID accountId, CurrentUser user);
+
+  /** Throws ACCOUNT_NOT_FOUND unless the customer owns the account. */
+  void requireOwned(UUID accountId, UUID customerId);
+
+  /** Throws ACCOUNT_NOT_FOUND if there is no such number. */
+  UUID idOf(String accountNumber);
+
+  Map<UUID, String> numbersOf(Collection<UUID> accountIds);
+
+  Set<UUID> ownedAmong(Collection<UUID> accountIds, UUID customerId);
+}
+```
+
+```java
+/** For PostingService only. Every method needs a transaction that is already open. */
+public interface AccountPostings {
+
+  void lock(Collection<UUID> accountIds);
+
+  /** Returns the new balance. */
+  Money debit(UUID accountId, Money amount);
+
+  /** Returns the new balance. */
+  Money credit(UUID accountId, Money amount);
+}
+```
+
+`AccountDirectory` reads single columns, never `Account` entities. That way nothing puts an unlocked, possibly stale `Account` into the persistence context before `lock` runs.
+
+**The entity owns the rules:**
+
+```java
+Money debit(Money amount) {
+  requireActive();
+  if (balance().isLessThan(amount)) {
+    throw new DomainException(ErrorCode.INSUFFICIENT_FUNDS);
+  }
+  balance = balance().minus(amount).amount();
+  return balance();
+}
+
+Money credit(Money amount) {
+  requireActive();
+  balance = balance().plus(amount).amount();
+  return balance();
+}
+```
+
+**Locking:**
+
+```java
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+@Query("select a from Account a where a.id in :ids order by a.id")
+List<Account> lockAll(Collection<UUID> ids);
+```
+
+If it returns fewer accounts than requested, throw `ACCOUNT_NOT_FOUND`. In the SQL log, Hibernate writes this lock as `FOR NO KEY UPDATE`. It blocks other balance changes just like `FOR UPDATE`.
+
+**Status changes** take the same lock, so an account cannot be closed in the middle of a transfer. The allowed changes are in the [state diagram](UML.md#7-account-status).
+
+**Account numbers** have 12 digits: 11 from `account_number_seq`, then a Luhn check digit. The sequence prevents duplicates. The check digit catches every single-digit typo before money goes to the wrong account.
+
+## 5. Moving money
+
+Three services, each with one job:
+
+| Service | Transaction | Job |
+| --- | --- | --- |
+| `MoneyMovementService` | Opens it | Runs deposit, withdraw and transfer from start to finish |
+| `IdempotencyService` | Joins (`MANDATORY`) | Claims, compares and completes keys |
+| `PostingService` | Joins (`MANDATORY`) | The only code that changes balances |
+
+`MANDATORY` makes a call fail if no transaction is open, rather than quietly running in its own.
+
+```java
+@Transactional
+public MovementResult transfer(TransferCommand cmd, CurrentUser user, String key) {
+  Optional<UUID> earlier = idempotency.claim(user.userId(), key, Operation.TRANSFER, cmd.hash());
+  if (earlier.isPresent()) {
+    return MovementResult.replayed(earlier.get());
+  }
+
+  directory.requireOwned(cmd.fromAccountId(), user.customerId());
+  UUID toAccountId = directory.idOf(cmd.toAccountNumber());
+  if (toAccountId.equals(cmd.fromAccountId())) {
+    throw new DomainException(ErrorCode.SAME_ACCOUNT);
+  }
+
+  UUID transactionId = posting.post(new PostingCommand(
+      TransactionType.TRANSFER, cmd.amount(), cmd.description(), user.userId(),
+      List.of(PostingLine.debit(cmd.fromAccountId()), PostingLine.credit(toAccountId))));
+
+  idempotency.complete(user.userId(), key, transactionId);
+  return MovementResult.created(transactionId);
+}
+```
+
+```java
+@Transactional(propagation = Propagation.MANDATORY)
+public UUID post(PostingCommand cmd) {
+  accounts.lock(cmd.accountIds());
+
+  Transaction transaction = Transaction.of(cmd, clock.instant());
+  for (PostingLine line : cmd.lines()) {
+    Money balanceAfter = switch (line.direction()) {
+      case DEBIT -> accounts.debit(line.accountId(), cmd.amount());
+      case CREDIT -> accounts.credit(line.accountId(), cmd.amount());
+    };
+    transaction.addEntry(line, cmd.amount(), balanceAfter);
+  }
+
+  transactions.save(transaction);
+  events.publishEvent(new TransactionPosted(transaction.getId(), cmd.type(), cmd.amount()));
+  return transaction.getId();
+}
+```
+
+Ownership is checked before locking. This is safe because an account's owner never changes. Status and balance can change, so they are checked after locking.
+
+**Claiming a key** is a native query:
+
+```sql
+INSERT INTO idempotency_keys (user_id, idempotency_key, operation, request_hash, created_at)
+VALUES (:userId, :key, :operation, :hash, :now)
+ON CONFLICT (user_id, idempotency_key) DO NOTHING
+```
+
+| Rows inserted | Meaning | Action |
+| --- | --- | --- |
+| 1 | New request | Continue |
+| 0, same operation and hash | A repeat | Return the original transaction |
+| 0, anything else | Key reused for a different request | Throw `IDEMPOTENCY_KEY_REUSED` |
+
+- **Hash:** SHA-256 of the operation, account ids or number, amount at two decimals and description, joined with newlines. `100` and `100.00` therefore match.
+- **Completing a key:** use `@Modifying(flushAutomatically = true)`. The transaction row must reach the database before the key can point to it.
+- **Failures** roll back the key as well, so the client can fix the cause and retry with the same key.
+- **Lock waits** stop after 5 seconds. This covers both the row locks and a repeat waiting for the first request.
+
+## 6. History
+
+```sql
+SELECT e.id, e.transaction_id, t.type, e.direction, e.amount, t.currency,
+       e.balance_after, t.description, e.created_at
+FROM transaction_entries e
+JOIN transactions t ON t.id = e.transaction_id
+WHERE e.account_id = :accountId
+  AND e.id < :cursor           -- only when a cursor is given
+  AND t.type = :type           -- only when filtered
+  AND e.created_at >= :from    -- only when filtered
+  AND e.created_at < :to       -- only when filtered
+ORDER BY e.id DESC
+LIMIT :limit + 1
+```
+
+- The extra row shows whether another page exists. Drop it from the response.
+- `nextCursor` is the last returned `id`, Base64-encoded so clients treat it as opaque. It is null on the last page.
+- `limit` defaults to 20 and is capped at 100.
+- Add conditions with a `Specification`. Writing `:type IS NULL OR …` tends to fail on Postgres, which cannot infer the type of a null parameter.
+
+## 7. API
+
+All paths start with `/api/v1`. Amounts are strings. Times are ISO-8601 in UTC.
+
+| Endpoint | Request | Success |
+| --- | --- | --- |
+| `POST /auth/register` | `fullName`, `email`, `password` | 201 |
+| `POST /auth/login` | form: `email`, `password` | 204 |
+| `POST /auth/logout` | none | 204 |
+| `GET /auth/me` | none | 200 `email`, `role`, `fullName` |
+| `POST /accounts` | `type` | 201 account |
+| `GET /accounts` | admin only: `accountNumber` filter | 200 list |
+| `GET /accounts/{id}` | none | 200 account |
+| `PATCH /accounts/{id}/status` | `status` | 200 account |
+| `POST /accounts/{id}/deposits` | `amount`, `description` | 201 transaction |
+| `POST /accounts/{id}/withdrawals` | `amount`, `description` | 201 transaction |
+| `POST /transfers` | `fromAccountId`, `toAccountNumber`, `amount`, `description` | 201 transaction |
+| `GET /accounts/{id}/transactions` | `type`, `from`, `to`, `cursor`, `limit` | 200 `items`, `nextCursor` |
+| `GET /transactions/{id}` | none | 200 transaction |
+
+Customers see only their own accounts. Admins must pass `accountNumber` to `GET /accounts`; there is no list of everyone's accounts.
+
+**Validation**
+
+| Field | Rule |
+| --- | --- |
+| `amount` | Matches `^\d{1,12}(\.\d{1,2})?$` and is above zero |
+| `toAccountNumber` | 12 digits with a valid check digit |
+| `description` | Optional, up to 140 characters |
+| `Idempotency-Key` header | 8 to 64 letters, digits or hyphens |
+
+**Transaction response**, as seen by the sender:
+
+```json
+{
+  "id": "0199f3a2-7c1e-7b60-9f0e-3f2a5d1c8e44",
+  "type": "TRANSFER",
+  "amount": "12500.50",
+  "currency": "INR",
+  "description": "Rent",
+  "createdAt": "2026-12-27T09:30:00Z",
+  "entries": [
+    { "accountNumber": "100000000016", "direction": "DEBIT", "balanceAfter": "37499.50" },
+    { "accountNumber": "XXXXXXXX0024", "direction": "CREDIT", "balanceAfter": null }
+  ]
+}
+```
+
+The other person's account number is masked and their balance is null. Admins, and customers who own both accounts, see everything.
+
+A repeated request returns the same status and body, plus the header `Idempotency-Replayed: true`.
+
+## 8. Errors
+
+Services throw `DomainException(ErrorCode)`. `ApiExceptionHandler` turns it into a `ProblemDetail` with a `code` field.
+
+| Status | Codes |
+| --- | --- |
+| 400 | `VALIDATION_FAILED`, `IDEMPOTENCY_KEY_REQUIRED` |
+| 401 | `UNAUTHENTICATED`, `BAD_CREDENTIALS` |
+| 403 | `FORBIDDEN` (wrong role, or bad CSRF token) |
+| 404 | `ACCOUNT_NOT_FOUND`, `TRANSACTION_NOT_FOUND` |
+| 409 | `EMAIL_TAKEN`, `ACCOUNT_NOT_ACTIVE`, `ACCOUNT_NOT_EMPTY`, `INVALID_STATUS_CHANGE` |
+| 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `SAME_ACCOUNT`, `IDEMPOTENCY_KEY_REUSED` |
+| 503 | `BUSY`, with `Retry-After: 1` |
+
+- Map `PessimisticLockingFailureException` to `BUSY`.
+- Let `AccessDeniedException` and `AuthenticationException` pass through the handler. A catch-all for `Exception` would otherwise turn a 403 into a 500.
+- Unexpected errors return 500 with a generic message. The details go to the log only.
+
+## 9. Configuration
+
+```properties
+spring.jpa.hibernate.ddl-auto=validate
+spring.jpa.open-in-view=false
+spring.datasource.hikari.connection-init-sql=SET lock_timeout = '5s'
+spring.mvc.problemdetails.enabled=true
+server.servlet.session.timeout=15m
+server.servlet.session.cookie.http-only=true
+server.servlet.session.cookie.secure=true
+server.servlet.session.cookie.same-site=lax
+moneyfollows.currencies=INR
+```
+
+If your browser rejects `Secure` cookies on `http://localhost`, set `server.servlet.session.cookie.secure=false` in `application-local.properties`.
+
+## 10. Dashboard
+
+The code lives in the `MoneyFollowsUI` repo. This section covers only what it needs from the API.
+
+| Screen | Calls |
+| --- | --- |
+| Login, register | `/auth/*` |
+| Accounts | `GET /accounts`, `POST /accounts` |
+| Account details | `GET /accounts/{id}`, `GET /accounts/{id}/transactions` |
+| Transfer: form, confirm, receipt | `POST /transfers` |
+| Admin | `GET /accounts?accountNumber=`, deposits, withdrawals, status |
+
+- Create the idempotency key when the confirm step opens. Keep it for every retry, and discard it if the user edits the form.
+- After a network error, say the result is unknown and offer a retry. Do not say the transfer failed.
+- Format amounts with `Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })`, for display only.
+
+## 11. Tests
+
+| Class | Covers |
+| --- | --- |
+| `MoneyTest` | Scale, arithmetic, currency mismatch |
+| `AccountTest` | Debit and credit rules, status changes |
+| `AccountNumberGeneratorTest` | Length, check digit |
+| `ModularityTest` | Module boundaries, no cycles, only `PostingService` uses `AccountPostings` |
+| `SecurityIT` | 401, 403, CSRF, new session id on login |
+| `OwnershipIT` | 404 for other customers' accounts and transactions |
+| `IdempotencyIT` | Replay, reused key, retry after failure, parallel repeats |
+| `ConcurrencyIT` | Parallel withdrawals and opposite transfers |
+| `LedgerInvariantIT` | Random operations, then the balance query from the [ERD](ERD.md#3-rules-the-database-enforces) |
+| `HistoryIT` | Filters, and paging while new entries arrive |
+
+`*IT` classes run against `postgres:18` in Testcontainers. Add the Maven Failsafe plugin, or `./mvnw verify` will skip them.
