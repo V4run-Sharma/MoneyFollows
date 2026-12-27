@@ -26,6 +26,8 @@ erDiagram
     varchar password_hash
     varchar role "CUSTOMER or ADMIN"
     uuid customer_id FK, UK "null for admins"
+    integer failed_verifications
+    timestamptz verification_locked_until "null when not locked"
     timestamptz created_at
   }
   accounts {
@@ -145,6 +147,8 @@ CREATE TABLE users (
   password_hash VARCHAR(255) NOT NULL,
   role          VARCHAR(20)  NOT NULL CHECK (role IN ('CUSTOMER', 'ADMIN')),
   customer_id   UUID UNIQUE REFERENCES customers (id),
+  failed_verifications      INTEGER NOT NULL DEFAULT 0,
+  verification_locked_until TIMESTAMPTZ,
   created_at    TIMESTAMPTZ  NOT NULL,
   CONSTRAINT users_customer_matches_role
     CHECK ((role = 'CUSTOMER') = (customer_id IS NOT NULL))

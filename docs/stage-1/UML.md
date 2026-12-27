@@ -60,6 +60,8 @@ classDiagram
     String passwordHash
     Role role
     UUID customerId
+    int failedVerifications
+    Instant verificationLockedUntil
   }
   class Account {
     UUID id
@@ -151,6 +153,13 @@ classDiagram
     <<controller>>
     create(TransferRequest, String, CurrentUser) ResponseEntity
   }
+  class TransferVerifier {
+    <<interface>>
+    verify(UUID, String) void
+  }
+  class PasswordTransferVerifier {
+    <<service>>
+  }
   class MoneyMovementService {
     <<service>>
     deposit(CashCommand, CurrentUser, String) MovementResult
@@ -189,6 +198,8 @@ classDiagram
     <<service>>
   }
 
+  TransferController --> TransferVerifier
+  TransferVerifier <|.. PasswordTransferVerifier
   TransferController --> MoneyMovementService
   TransferController --> TransactionQueryService
   MoneyMovementService --> IdempotencyService
@@ -200,7 +211,7 @@ classDiagram
   AccountPostings <|.. AccountService
 ```
 
-`AccountDirectory`, `AccountPostings` and `AccountService` belong to `accounts`. The rest belong to `transactions`.
+`AccountDirectory`, `AccountPostings` and `AccountService` belong to `accounts`. `TransferVerifier` and `PasswordTransferVerifier` belong to `identity`. The rest belong to `transactions`.
 
 ## 4. Sequence: transfer
 
@@ -209,6 +220,7 @@ sequenceDiagram
   autonumber
   actor C as Customer
   participant T as TransferController
+  participant V as TransferVerifier
   participant M as MoneyMovementService
   participant I as IdempotencyService
   participant A as Accounts module
@@ -217,6 +229,9 @@ sequenceDiagram
 
   C->>T: POST /transfers with Idempotency-Key
   T->>T: Validate input
+  T->>V: verify(user, password)
+  V->>D: Count attempt, reset if correct
+  V-->>T: Password correct
   T->>M: transfer(command, user, key)
   activate M
   M->>D: BEGIN
@@ -241,7 +256,7 @@ sequenceDiagram
   T-->>C: 201 with transaction
 ```
 
-If any step fails, the whole transaction rolls back, including the claimed key.
+If the password is wrong, nothing after step 5 runs. If a step inside the transaction fails, the whole transaction rolls back, including the claimed key.
 
 ## 5. Sequence: the same request twice at once
 
@@ -318,7 +333,9 @@ Only an `ACTIVE` account can send or receive money. A frozen account must be unf
 flowchart TD
   start(["Money request"]) --> valid{"Input valid?"}
   valid -->|no| e400["400"]
-  valid -->|yes| claim{"Key is new?"}
+  valid -->|yes| password{"Password correct?<br/>(transfers only)"}
+  password -->|no| e403["403, or 429 if locked"]
+  password -->|yes| claim{"Key is new?"}
   claim -->|no| same{"Same request?"}
   same -->|yes| replay["Return original result"]
   same -->|no| e422a["422 IDEMPOTENCY_KEY_REUSED"]

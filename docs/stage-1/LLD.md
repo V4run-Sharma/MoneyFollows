@@ -10,8 +10,9 @@ Paths below are under `io.github.v4runsharma`. Imports are left out of the code.
 shared/                      Money, CurrentUser, Role, DomainException, ApiExceptionHandler
 customers/                   Customers (interface), CustomerView
   internal/                  Customer, CustomerRepository, CustomerService
-identity/
-  internal/                  User, UserRepository, UserPrincipal, RegistrationService,
+identity/                    TransferVerifier (interface)
+  internal/                  PasswordTransferVerifier,
+                             User, UserRepository, UserPrincipal, RegistrationService,
                              AuthController, SecurityConfig, AdminSeeder
 accounts/                    AccountDirectory, AccountPostings (interfaces)
   internal/                  Account, AccountRepository, AccountService,
@@ -23,7 +24,7 @@ transactions/                TransactionPosted (event), TransactionType
 ```
 
 - `shared` is marked `@ApplicationModule(type = Type.OPEN)`.
-- Controllers convert and validate input, then call one service method. They hold no business rules.
+- Controllers convert and validate input, then call one service method. They hold no business rules. `TransferController` calls `TransferVerifier` first.
 - Entities never leave their module. Responses are records.
 
 ## 2. Shared types
@@ -61,7 +62,7 @@ public record Money(BigDecimal amount, Currency currency) {
 
 The constructor always sets the same scale, so `equals` is safe on `Money`, even though it is not on a raw `BigDecimal`.
 
-`CurrentUser(UUID userId, Role role, UUID customerId)` is the logged-in user. `customerId` is null for admins. Controllers receive it with `@AuthenticationPrincipal(expression = "currentUser")`, so no module depends on `identity`.
+`CurrentUser(UUID userId, Role role, UUID customerId)` is the logged-in user. `customerId` is null for admins. Controllers receive it with `@AuthenticationPrincipal(expression = "currentUser")`, so reading the current user does not require a dependency on `identity`.
 
 ## 3. Customers and identity
 
@@ -105,6 +106,35 @@ SecurityFilterChain api(HttpSecurity http) throws Exception {
 - Every `POST` and `PATCH`, including login and register, needs the `X-XSRF-TOKEN` header. The dashboard first calls `GET /auth/me`, which sets the `XSRF-TOKEN` cookie even when it returns 401.
 - Role checks sit on controller methods, for example `@PreAuthorize("hasRole('ADMIN')")`, with `@EnableMethodSecurity` switched on.
 - `AdminSeeder` creates an admin only if `moneyfollows.admin.email` and `moneyfollows.admin.password` are set. Set them only in the git-ignored `application-local.properties`.
+
+**Password check for transfers:**
+
+```java
+public interface TransferVerifier {
+
+  /** Throws REAUTHENTICATION_FAILED or VERIFICATION_LOCKED. Call it outside any transaction. */
+  void verify(UUID userId, String password);
+}
+```
+
+`PasswordTransferVerifier` does three things, each database write in its own short transaction:
+
+1. **Count the attempt first**, with the query below. If it updates no row, transfers are locked: throw `VERIFICATION_LOCKED`.
+2. **Compare the password** with the stored hash. If it is wrong, throw `REAUTHENTICATION_FAILED`.
+3. **If it is right**, set `failed_verifications` to 0 and `verification_locked_until` to null.
+
+```sql
+UPDATE users
+SET failed_verifications =
+      CASE WHEN verification_locked_until IS NULL THEN failed_verifications + 1 ELSE 1 END,
+    verification_locked_until =
+      CASE WHEN verification_locked_until IS NULL AND failed_verifications + 1 >= 5
+           THEN CAST(:now AS timestamptz) + INTERVAL '15 minutes' END
+WHERE id = :userId
+  AND (verification_locked_until IS NULL OR verification_locked_until <= :now)
+```
+
+Counting before comparing means parallel guesses cannot get past the limit of 5. Never log the password.
 
 ## 4. Accounts
 
@@ -179,7 +209,7 @@ If it returns fewer accounts than requested, throw `ACCOUNT_NOT_FOUND`. In the S
 
 ## 5. Moving money
 
-Three services, each with one job:
+For a transfer, `TransferController` first calls `TransferVerifier`, with no transaction open. After that, three services each have one job:
 
 | Service | Transaction | Job |
 | --- | --- | --- |
@@ -249,6 +279,7 @@ ON CONFLICT (user_id, idempotency_key) DO NOTHING
 | 0, anything else | Key reused for a different request | Throw `IDEMPOTENCY_KEY_REUSED` |
 
 - **Hash:** SHA-256 of the operation, account ids or number, amount at two decimals and description, joined with newlines. `100` and `100.00` therefore match.
+- **The password** is not part of the hash and is never stored. A retry must send it again.
 - **Completing a key:** use `@Modifying(flushAutomatically = true)`. The transaction row must reach the database before the key can point to it.
 - **Failures** roll back the key as well, so the client can fix the cause and retry with the same key.
 - **Lock waits** stop after 5 seconds. This covers both the row locks and a repeat waiting for the first request.
@@ -290,7 +321,7 @@ All paths start with `/api/v1`. Amounts are strings. Times are ISO-8601 in UTC.
 | `PATCH /accounts/{id}/status` | `status` | 200 account |
 | `POST /accounts/{id}/deposits` | `amount`, `description` | 201 transaction |
 | `POST /accounts/{id}/withdrawals` | `amount`, `description` | 201 transaction |
-| `POST /transfers` | `fromAccountId`, `toAccountNumber`, `amount`, `description` | 201 transaction |
+| `POST /transfers` | `fromAccountId`, `toAccountNumber`, `amount`, `description`, `password` | 201 transaction |
 | `GET /accounts/{id}/transactions` | `type`, `from`, `to`, `cursor`, `limit` | 200 `items`, `nextCursor` |
 | `GET /transactions/{id}` | none | 200 transaction |
 
@@ -334,10 +365,11 @@ Services throw `DomainException(ErrorCode)`. `ApiExceptionHandler` turns it into
 | --- | --- |
 | 400 | `VALIDATION_FAILED`, `IDEMPOTENCY_KEY_REQUIRED` |
 | 401 | `UNAUTHENTICATED`, `BAD_CREDENTIALS` |
-| 403 | `FORBIDDEN` (wrong role, or bad CSRF token) |
+| 403 | `FORBIDDEN` (wrong role, or bad CSRF token), `REAUTHENTICATION_FAILED` |
 | 404 | `ACCOUNT_NOT_FOUND`, `TRANSACTION_NOT_FOUND` |
 | 409 | `EMAIL_TAKEN`, `ACCOUNT_NOT_ACTIVE`, `ACCOUNT_NOT_EMPTY`, `INVALID_STATUS_CHANGE` |
 | 422 | `INSUFFICIENT_FUNDS`, `CURRENCY_MISMATCH`, `SAME_ACCOUNT`, `IDEMPOTENCY_KEY_REUSED` |
+| 429 | `VERIFICATION_LOCKED`, with `Retry-After` in seconds |
 | 503 | `BUSY`, with `Retry-After: 1` |
 
 - Map `PessimisticLockingFailureException` to `BUSY`.
@@ -373,6 +405,7 @@ The code lives in the `MoneyFollowsUI` repo. This section covers only what it ne
 | Admin | `GET /accounts?accountNumber=`, deposits, withdrawals, status |
 
 - Create the idempotency key when the confirm step opens. Keep it for every retry, and discard it if the user edits the form.
+- Ask for the password on the confirm step. Keep it in memory only, and clear it once the backend answers.
 - After a network error, say the result is unknown and offer a retry. Do not say the transfer failed.
 - Format amounts with `Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })`, for display only.
 
@@ -387,8 +420,31 @@ The code lives in the `MoneyFollowsUI` repo. This section covers only what it ne
 | `SecurityIT` | 401, 403, CSRF, new session id on login |
 | `OwnershipIT` | 404 for other customers' accounts and transactions |
 | `IdempotencyIT` | Replay, reused key, retry after failure, parallel repeats |
+| `TransferVerifierIT` | Wrong password, lockout and expiry, reset on success, parallel guesses |
 | `ConcurrencyIT` | Parallel withdrawals and opposite transfers |
 | `LedgerInvariantIT` | Random operations, then the balance query from the [ERD](ERD.md#3-rules-the-database-enforces) |
 | `HistoryIT` | Filters, and paging while new entries arrive |
 
 `*IT` classes run against `postgres:18` in Testcontainers. Add the Maven Failsafe plugin, or `./mvnw verify` will skip them.
+
+## 12. Later: passkeys
+
+Not part of Stage 1. Customers will approve transfers with the biometrics built into their device, and use the password if that fails.
+
+One browser standard, WebAuthn (passkeys), covers every platform, so there is no separate integration for each:
+
+| Device | What the customer uses |
+| --- | --- |
+| Mac | Touch ID |
+| iPhone, iPad | Face ID or Touch ID |
+| Windows laptop | Windows Hello: fingerprint, face or PIN |
+| Android phone | Fingerprint, face or screen lock |
+
+- **Biometrics never leave the device.** The backend stores a public key and checks a signature.
+- **Each transfer gets its own challenge.** The backend creates it, ties it to that exact transfer (accounts and amount), and accepts it once within 5 minutes.
+- **Require user verification,** so the device must check a biometric or its own PIN.
+- **Adding a passkey needs the password,** and a customer can add several devices.
+- **What changes:** a new `passkeys` table, enrolment and challenge endpoints, and a wider `TransferVerifier` that accepts a password or a passkey response. `MoneyMovementService` and `PostingService` stay the same.
+- **Domain:** passkeys are tied to the site's domain. Settle the production domain before customers enrol.
+
+**The fallback sets the security level.** If the password always works, someone who steals it can skip the passkey. Keep the same lockout on the password, and consider a lower transfer limit when it is used.

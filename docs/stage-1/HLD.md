@@ -65,6 +65,7 @@ flowchart TB
 
   identity --> customers
   transactions --> accounts
+  transactions --> identity
   identity --> shared
   customers --> shared
   accounts --> shared
@@ -74,7 +75,7 @@ flowchart TB
 | Module | Owns tables | Offers other modules |
 | --- | --- | --- |
 | `customers` | `customers` | Create and read a customer |
-| `identity` | `users` | Nothing; it puts a `CurrentUser` on each request |
+| `identity` | `users` | The password check for transfers; it also puts a `CurrentUser` on each request |
 | `accounts` | `accounts` | Ownership checks; lock, credit and debit |
 | `transactions` | `transactions`, `transaction_entries`, `idempotency_keys` | The `TransactionPosted` event |
 | `shared` | none | Common types |
@@ -89,7 +90,8 @@ Rules, checked by a Spring Modulith test:
 
 ```mermaid
 flowchart LR
-  request["Request with<br/>Idempotency-Key"] --> claim["Claim key"]
+  request["Request with<br/>Idempotency-Key"] --> verify["Check password<br/>(transfers only)"]
+  verify --> claim["Claim key"]
   claim --> lock["Lock accounts<br/>in id order"]
   lock --> check["Check status<br/>and funds"]
   check --> write["Write balances,<br/>transaction, entries"]
@@ -108,6 +110,7 @@ Everything from claim to commit is one database transaction, so a transfer happe
 | Stored balance plus entries | Fast reads, and entries can prove the balance | Two places must agree, so a test checks they do |
 | Idempotency keys in Postgres | The key and the money commit together | Extra rows that will need cleaning up one day |
 | Server-side session | Easy to revoke; the session id is hidden from JavaScript | The server holds state (see section 8) |
+| Password again for every transfer | A stolen session cannot move money; needs no new service | Does not help if the password itself is stolen; passkeys come later |
 | Only admins deposit and withdraw | Customers cannot create money | Demos need an admin login |
 
 ## 7. Quality goals
@@ -131,7 +134,7 @@ Sessions live in memory, so a restart logs everyone out. To run a second instanc
 
 Accepted for Stage 1. Fix the first two before any public deployment.
 
-- No limit on login attempts.
+- No limit on login attempts. Transfers do have one.
 - No email verification, so anyone can register any address.
 - Someone logged in can tell whether an account number exists by trying a transfer. The owner is never shown.
 - Deposits and withdrawals have no matching cash account until Stage 3.
