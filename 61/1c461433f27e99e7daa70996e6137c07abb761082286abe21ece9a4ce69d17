@@ -1,0 +1,30 @@
+docs/stage-1/LLD.md
+  s_f3d93828ca68e6::t_5d317af596401b 1-18,20-173,175-364,367-394
+  s_f3d93828ca68e6::t_d7f0cdd5671b69 19,174
+  s_f3d93828ca68e6::t_1db81ebe93282f 365-366
+docs/stage-1/HLD.md
+  s_f3d93828ca68e6::t_1db81ebe93282f 36,39,49,51-55,126
+  s_f3d93828ca68e6::t_c9cfb166752de6 1-35,37-38,40-48,50,56-125,127-144
+docs/stage-1/ERD.md
+  s_f3d93828ca68e6::t_c9cfb166752de6 1-8,10-216
+  s_f3d93828ca68e6::t_d7f0cdd5671b69 9
+docs/stage-1/UML.md
+  s_f3d93828ca68e6::t_d7f0cdd5671b69 70,81
+  s_f3d93828ca68e6::t_5d317af596401b 1-69,71-80,82-336
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.11",
+  "base_commit_sha": "611c461433f27e99e7daa70996e6137c07abb761082286abe21ece9a4ce69d17",
+  "prompts": {},
+  "sessions": {
+    "s_f3d93828ca68e6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "af574094-da47-432f-b9b1-f9423ffae6d7",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "V4run-Sharma <sharmavarun.1912@gmail.com>"
+    }
+  }
+}
