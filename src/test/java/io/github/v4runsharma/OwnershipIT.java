@@ -6,25 +6,8 @@ import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.JdbcTemplate;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-    "moneyfollows.admin.email=admin@example.test",
-    "moneyfollows.admin.password=test-admin-password"})
-@Import(TestcontainersConfiguration.class)
-class OwnershipIT {
-
-  private static final String PASSWORD = "test-customer-password";
-
-  @LocalServerPort
-  int port;
-
-  @Autowired
-  JdbcTemplate jdbc;
+class OwnershipIT extends ApiTest {
 
   @Test
   void aCustomerOpensListsAndViewsAccounts() throws Exception {
@@ -63,6 +46,22 @@ class OwnershipIT {
   }
 
   @Test
+  void anotherCustomersTransactionsLookMissing() throws Exception {
+    String id = open(customer(), "SAVINGS").body().getString("id");
+    String transactionId = deposit(admin(), id, "10").body().getString("id");
+    TestBrowser other = customer();
+
+    var history = other.get("/api/v1/accounts/" + id + "/transactions");
+    assertThat(history.status()).isEqualTo(404);
+    assertThat(history.code()).isEqualTo("ACCOUNT_NOT_FOUND");
+    var theirs = other.get("/api/v1/transactions/" + transactionId);
+    var missing = other.get("/api/v1/transactions/" + UUID.randomUUID());
+    assertThat(theirs.status()).isEqualTo(404);
+    assertThat(theirs.code()).isEqualTo("TRANSACTION_NOT_FOUND");
+    assertThat(theirs.body().getString("detail")).isEqualTo(missing.body().getString("detail"));
+  }
+
+  @Test
   void onlyAdminsChangeStatusAndOnlyCustomersOpen() throws Exception {
     TestBrowser owner = customer();
     String id = open(owner, "SAVINGS").body().getString("id");
@@ -89,7 +88,7 @@ class OwnershipIT {
         .isEqualTo(account.getString("id"));
     assertThat(admin.get("/api/v1/accounts").status()).isEqualTo(400);
 
-    jdbc.update("UPDATE accounts SET balance = 0.01 WHERE id = ?::uuid", account.getString("id"));
+    deposit(admin, account.getString("id"), "0.01");
     var close = setStatus(admin, account.getString("id"), "CLOSED");
     assertThat(close.status()).isEqualTo(409);
     assertThat(close.code()).isEqualTo("ACCOUNT_NOT_EMPTY");
@@ -104,31 +103,6 @@ class OwnershipIT {
       assertThat(reply.code()).isEqualTo("VALIDATION_FAILED");
     }
     assertThat(browser.get("/api/v1/accounts/not-a-uuid").status()).isEqualTo(400);
-  }
-
-  private TestBrowser customer() throws Exception {
-    String email = UUID.randomUUID() + "@example.test";
-    TestBrowser browser = new TestBrowser(port).ready();
-    assertThat(browser.register("Asha", email, PASSWORD).status()).isEqualTo(201);
-    assertThat(browser.login(email, PASSWORD).status()).isEqualTo(204);
-    return browser.ready();
-  }
-
-  private TestBrowser admin() throws Exception {
-    TestBrowser browser = new TestBrowser(port).ready();
-    assertThat(browser.login("admin@example.test", "test-admin-password").status())
-        .isEqualTo(204);
-    return browser.ready();
-  }
-
-  private static TestBrowser.Reply open(TestBrowser browser, String type) throws Exception {
-    return browser.json("POST", "/api/v1/accounts", "{\"type\":\"" + type + "\"}");
-  }
-
-  private static TestBrowser.Reply setStatus(TestBrowser browser, String id, String status)
-      throws Exception {
-    return browser.json("PATCH", "/api/v1/accounts/" + id + "/status",
-        "{\"status\":\"" + status + "\"}");
   }
 
 }

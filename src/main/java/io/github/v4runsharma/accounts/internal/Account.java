@@ -55,6 +55,23 @@ class Account {
     this.createdAt = createdAt;
   }
 
+  /** @return the new balance */
+  Money debit(Money amount) {
+    requireActive();
+    if (balance().isLessThan(amount)) {
+      throw new DomainException(ErrorCode.INSUFFICIENT_FUNDS);
+    }
+    balance = balance().minus(amount).amount();
+    return balance();
+  }
+
+  /** @return the new balance */
+  Money credit(Money amount) {
+    requireActive();
+    balance = balance().plus(amount).amount();
+    return balance();
+  }
+
   void changeStatus(AccountStatus next) {
     if (!status.canBecome(next)) {
       throw new DomainException(ErrorCode.INVALID_STATUS_CHANGE);
@@ -63,6 +80,12 @@ class Account {
       throw new DomainException(ErrorCode.ACCOUNT_NOT_EMPTY);
     }
     status = next;
+  }
+
+  private void requireActive() {
+    if (status != AccountStatus.ACTIVE) {
+      throw new DomainException(ErrorCode.ACCOUNT_NOT_ACTIVE);
+    }
   }
 
   Money balance() {

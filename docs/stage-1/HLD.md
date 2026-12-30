@@ -8,7 +8,7 @@ A small core banking system. Customers hold rupee accounts and move money betwee
 
 | In scope | Out of scope |
 | --- | --- |
-| Registration, login, two roles | Payments, gateways, webhooks, Kafka (Stage 2) |
+| Registration, login with a password or passkey, two roles | Payments, gateways, webhooks, Kafka (Stage 2) |
 | Accounts and their status | Full double-entry, reconciliation, audit log (Stage 3) |
 | Deposits, withdrawals, transfers | Other currencies, interest, fees |
 | Transaction history | Cards, KYC |
@@ -57,7 +57,7 @@ The API section of the [LLD](LLD.md#7-api) is the contract between the two. Beca
 
 ```mermaid
 flowchart TB
-  identity["identity<br/>users, login, roles"]
+  identity["identity<br/>users, login, roles, passkeys"]
   transactions["transactions<br/>posting, history, idempotency"]
   customers["customers<br/>customer profile"]
   accounts["accounts<br/>accounts, status, balance"]
@@ -75,7 +75,7 @@ flowchart TB
 | Module | Owns tables | Offers other modules |
 | --- | --- | --- |
 | `customers` | `customers` | Create and read a customer |
-| `identity` | `users` | The password check for transfers; it also puts a `CurrentUser` on each request |
+| `identity` | `users`, `passkeys` | The password check for transfers; it also puts a `CurrentUser` on each request |
 | `accounts` | `accounts` | Ownership checks; lock, credit and debit |
 | `transactions` | `transactions`, `transaction_entries`, `idempotency_keys` | The `TransactionPosted` event |
 | `shared` | none | Common types |
@@ -110,7 +110,8 @@ Everything from claim to commit is one database transaction, so a transfer happe
 | Stored balance plus entries | Fast reads, and entries can prove the balance | Two places must agree, so a test checks they do |
 | Idempotency keys in Postgres | The key and the money commit together | Extra rows that will need cleaning up one day |
 | Server-side session | Easy to revoke; the session id is hidden from JavaScript | The server holds state (see section 8) |
-| Password again for every transfer | A stolen session cannot move money; needs no new service | Does not help if the password itself is stolen; passkeys come later |
+| Password again for every transfer | A stolen session cannot move money; needs no new service | Does not help if the password itself is stolen; approving with a passkey comes later |
+| Passkeys to switch users on one device | Fast, and nobody types a password in front of others | Names of enrolled people are visible on that device |
 | Only admins deposit and withdraw | Customers cannot create money | Demos need an admin login |
 
 ## 7. Quality goals
@@ -136,6 +137,7 @@ Accepted for Stage 1. Fix the first two before any public deployment.
 
 - No limit on login attempts. Transfers do have one.
 - No email verification, so anyone can register any address.
+- A passkey cannot be listed or removed yet. After losing a device, its passkey still works for whoever can unlock it.
 - Someone logged in can tell whether an account number exists by trying a transfer. The owner is never shown.
 - Deposits and withdrawals have no matching cash account until Stage 3.
 

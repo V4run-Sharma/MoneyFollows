@@ -24,7 +24,13 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler
   ResponseEntity<ProblemDetail> handleDomain(DomainException ex) {
-    return problem(ex.code()).body(body(ex.code()));
+    ResponseEntity.BodyBuilder response = problem(ex.code());
+    if (ex.retryAfter() != null) {
+      // Rounded up, so that a client never comes back too early
+      long seconds = ex.retryAfter().plusSeconds(1).minusNanos(1).toSeconds();
+      response.header(HttpHeaders.RETRY_AFTER, Long.toString(Math.max(1, seconds)));
+    }
+    return response.body(body(ex.code()));
   }
 
   @ExceptionHandler

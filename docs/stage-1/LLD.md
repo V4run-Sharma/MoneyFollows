@@ -7,13 +7,15 @@ Paths below are under `io.github.v4runsharma`. Imports are left out of the code.
 ## 1. Packages
 
 ```text
-shared/                      Money, CurrentUser, Role, DomainException, ApiExceptionHandler
+shared/                      Money, CurrentUser, Role, DomainException, ApiExceptionHandler,
+                             RequestIdFilter
 customers/                   Customers (interface), CustomerView
   internal/                  Customer, CustomerRepository, CustomerService
 identity/                    TransferVerifier (interface)
   internal/                  PasswordTransferVerifier,
                              User, UserRepository, UserPrincipal, RegistrationService,
-                             AuthController, SecurityConfig, AdminSeeder
+                             AuthController, SecurityConfig, AdminSeeder,
+                             Passkey, PasskeyService, PasskeyController and their helpers
 accounts/                    AccountDirectory, AccountPostings (interfaces)
   internal/                  Account, AccountRepository, AccountService,
                              AccountNumberGenerator, AccountController
@@ -72,7 +74,7 @@ The constructor always sets the same scale, so `equals` is safe on `Money`, even
 2. Create the customer through `Customers`, then the user with a hashed password.
 3. Flush. If a unique constraint on email fails, throw `EMAIL_TAKEN`.
 
-Passwords must be at least 12 characters and at most 72 bytes, which is BCrypt's limit.
+Passwords must be at least 12 characters and at most 72 bytes, which is BCrypt's limit. Each hash is stored with its algorithm in front (`{bcrypt}…`), so the algorithm can change later.
 
 **Security configuration:**
 
@@ -82,6 +84,8 @@ SecurityFilterChain api(HttpSecurity http) throws Exception {
   return http
       .authorizeHttpRequests(auth -> auth
           .requestMatchers(HttpMethod.POST, "/api/v1/auth/register").permitAll()
+          .requestMatchers(HttpMethod.POST, "/api/v1/auth/passkeys/login",
+              "/api/v1/auth/passkeys/login/options").permitAll()
           .requestMatchers("/actuator/health").permitAll()
           .anyRequest().authenticated())
       .csrf(csrf -> csrf.spa())
@@ -134,7 +138,26 @@ WHERE id = :userId
   AND (verification_locked_until IS NULL OR verification_locked_until <= :now)
 ```
 
-Counting before comparing means parallel guesses cannot get past the limit of 5. Never log the password.
+Counting before comparing means parallel guesses cannot get past the limit of 5, even across instances. Never log the password.
+
+**One user's checks also take turns**, with a lock in memory. Without it, five correct requests at the same moment would all be counted before the first could reset the count, and the user would be locked out. The lock is only for fairness: the limit itself is the database query. A request that waits more than 5 seconds for its turn gets `BUSY`.
+
+**Passkeys for logging in and switching users:**
+
+| Step | Call | What happens |
+| --- | --- | --- |
+| Enrol | `POST /auth/passkeys/options` with the password | `TransferVerifier` checks the password. The challenge is kept in the session |
+| | `POST /auth/passkeys` with the device's answer | The public key is stored in `passkeys` |
+| Log in or switch | `POST /auth/passkeys/login/options` | A new challenge, for any passkey of this site |
+| | `POST /auth/passkeys/login` with the device's answer | The old session ends and a new one starts |
+
+- Spring Security's `WebAuthnRelyingPartyOperations` does the cryptography. We call it from our own controller, so that the session holds the same `UserPrincipal` as after a password login.
+- A challenge works once, whether the answer is right or wrong.
+- User verification is required, so the device must check a biometric or its PIN.
+- Enrolling needs the password. Otherwise a stolen session could add a passkey and keep its access.
+- Switching invalidates the old session rather than renaming it, so nothing in it can reach the next user.
+- A passkey logs in. It does not approve transfers, which still need the password (see [section 12](#12-later-passkeys-for-transfers)).
+- `moneyfollows.passkeys.domain` and `moneyfollows.passkeys.origins` must match the address in the browser.
 
 ## 4. Accounts
 
@@ -315,6 +338,10 @@ All paths start with `/api/v1`. Amounts are strings. Times are ISO-8601 in UTC.
 | `POST /auth/login` | form: `email`, `password` | 204 |
 | `POST /auth/logout` | none | 204 |
 | `GET /auth/me` | none | 200 `email`, `role`, `fullName` |
+| `POST /auth/passkeys/options` | `password` | 200 WebAuthn creation options |
+| `POST /auth/passkeys` | WebAuthn registration response | 201 |
+| `POST /auth/passkeys/login/options` | none | 200 WebAuthn request options |
+| `POST /auth/passkeys/login` | WebAuthn authentication response | 204 |
 | `POST /accounts` | `type` | 201 account |
 | `GET /accounts` | admin only: `accountNumber` filter | 200 list |
 | `GET /accounts/{id}` | none | 200 account |
@@ -335,6 +362,8 @@ Customers see only their own accounts. Admins must pass `accountNumber` to `GET 
 | `toAccountNumber` | 12 digits with a valid check digit |
 | `description` | Optional, up to 140 characters |
 | `Idempotency-Key` header | 8 to 64 letters, digits or hyphens |
+
+**History response:** each item has `transactionId`, `type`, `direction`, `amount`, `currency`, `balanceAfter`, `description` and `createdAt`. `from` is included and `to` is not.
 
 **Transaction response**, as seen by the sender:
 
@@ -364,7 +393,7 @@ Services throw `DomainException(ErrorCode)`. `ApiExceptionHandler` turns it into
 | Status | Codes |
 | --- | --- |
 | 400 | `VALIDATION_FAILED`, `IDEMPOTENCY_KEY_REQUIRED` |
-| 401 | `UNAUTHENTICATED`, `BAD_CREDENTIALS` |
+| 401 | `UNAUTHENTICATED`, `BAD_CREDENTIALS`, `PASSKEY_REJECTED` |
 | 403 | `FORBIDDEN` (wrong role, or bad CSRF token), `REAUTHENTICATION_FAILED` |
 | 404 | `ACCOUNT_NOT_FOUND`, `TRANSACTION_NOT_FOUND` |
 | 409 | `EMAIL_TAKEN`, `ACCOUNT_NOT_ACTIVE`, `ACCOUNT_NOT_EMPTY`, `INVALID_STATUS_CHANGE` |
@@ -374,6 +403,7 @@ Services throw `DomainException(ErrorCode)`. `ApiExceptionHandler` turns it into
 
 - Map `PessimisticLockingFailureException` to `BUSY`.
 - Let `AccessDeniedException` and `AuthenticationException` pass through the handler. A catch-all for `Exception` would otherwise turn a 403 into a 500.
+- Every response has an `X-Request-Id` header, and every log line of that request carries the same id.
 - Unexpected errors return 500 with a generic message. The details go to the log only.
 
 ## 9. Configuration
@@ -387,8 +417,11 @@ server.servlet.session.timeout=15m
 server.servlet.session.cookie.http-only=true
 server.servlet.session.cookie.secure=true
 server.servlet.session.cookie.same-site=lax
-moneyfollows.currencies=INR
+moneyfollows.passkeys.domain=localhost
+moneyfollows.passkeys.origins=http://localhost:5173
 ```
+
+The only currency is `Money.INR`. A second one needs a code change: a way to choose it when opening an account, and amounts that say which currency they are in.
 
 If your browser rejects `Secure` cookies on `http://localhost`, set `server.servlet.session.cookie.secure=false` in `application-local.properties`.
 
@@ -402,10 +435,13 @@ The code lives in the `MoneyFollowsUI` repo. This section covers only what it ne
 | Accounts | `GET /accounts`, `POST /accounts` |
 | Account details | `GET /accounts/{id}`, `GET /accounts/{id}/transactions` |
 | Transfer: form, confirm, receipt | `POST /transfers` |
-| Admin | `GET /accounts?accountNumber=`, deposits, withdrawals, status |
+| Admin | `GET /accounts?accountNumber=`, deposits, withdrawals, status, history |
+| Passkey setup, user menu | `/auth/passkeys/*` |
 
-- Create the idempotency key when the confirm step opens. Keep it for every retry, and discard it if the user edits the form.
+- Create one idempotency key per request. Keep it for every retry, and make a new one if the user changes anything. Going back and changing nothing is still the same request.
 - Ask for the password on the confirm step. Keep it in memory only, and clear it once the backend answers.
+- Remember on the device who enrolled a passkey, by name only.
+- When the user changes, drop everything on screen.
 - After a network error, say the result is unknown and offer a retry. Do not say the transfer failed.
 - Format amounts with `Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })`, for display only.
 
@@ -416,20 +452,23 @@ The code lives in the `MoneyFollowsUI` repo. This section covers only what it ne
 | `MoneyTest` | Scale, arithmetic, currency mismatch |
 | `AccountTest` | Debit and credit rules, status changes |
 | `AccountNumberGeneratorTest` | Length, check digit |
+| `PasskeyIT` | Enrolling, switching users, used and foreign challenges, wrong origin |
+| `CashIT`, `TransferIT` | Each operation over HTTP: results, rules, validation, masking |
 | `ModularityTest` | Module boundaries, no cycles, only `PostingService` uses `AccountPostings` |
 | `SecurityIT` | 401, 403, CSRF, new session id on login |
 | `OwnershipIT` | 404 for other customers' accounts and transactions |
 | `IdempotencyIT` | Replay, reused key, retry after failure, parallel repeats |
-| `TransferVerifierIT` | Wrong password, lockout and expiry, reset on success, parallel guesses |
-| `ConcurrencyIT` | Parallel withdrawals and opposite transfers |
+| `TransferVerifierIT` | Wrong password, lockout and expiry, reset on success, parallel guesses, parallel correct transfers |
+| `PasswordTransferVerifierIT` | The guess limit holds across instances |
+| `ConcurrencyIT` | Parallel transfers, withdrawals, repeats and opposite transfers, 20 runs each. Calls the service directly, because the password check would spread requests out |
 | `LedgerInvariantIT` | Random operations, then the balance query from the [ERD](ERD.md#3-rules-the-database-enforces) |
 | `HistoryIT` | Filters, and paging while new entries arrive |
 
 `*IT` classes run against `postgres:18` in Testcontainers. Add the Maven Failsafe plugin, or `./mvnw verify` will skip them.
 
-## 12. Later: passkeys
+## 12. Later: passkeys for transfers
 
-Not part of Stage 1. Customers will approve transfers with the biometrics built into their device, and use the password if that fails.
+Not part of Stage 1, where passkeys only log in and switch users. Customers will approve transfers with the biometrics built into their device, and use the password if that fails.
 
 One browser standard, WebAuthn (passkeys), covers every platform, so there is no separate integration for each:
 
@@ -444,7 +483,7 @@ One browser standard, WebAuthn (passkeys), covers every platform, so there is no
 - **Each transfer gets its own challenge.** The backend creates it, ties it to that exact transfer (accounts and amount), and accepts it once within 5 minutes.
 - **Require user verification,** so the device must check a biometric or its own PIN.
 - **Adding a passkey needs the password,** and a customer can add several devices.
-- **What changes:** a new `passkeys` table, enrolment and challenge endpoints, and a wider `TransferVerifier` that accepts a password or a passkey response. `MoneyMovementService` and `PostingService` stay the same.
+- **What changes:** an endpoint for the challenge of one transfer, and a wider `TransferVerifier` that accepts a password or a passkey response. `MoneyMovementService` and `PostingService` stay the same.
 - **Domain:** passkeys are tied to the site's domain. Settle the production domain before customers enrol.
 
 **The fallback sets the security level.** If the password always works, someone who steals it can skip the passkey. Keep the same lockout on the password, and consider a lower transfer limit when it is used.

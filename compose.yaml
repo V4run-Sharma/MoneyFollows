@@ -1,0 +1,73 @@
+# Runs everything on http://localhost:8088 with demo data. For this computer only: the passwords
+# below are public. For a real deployment set your own, use HTTPS, and leave out "demo".
+name: moneyfollows
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: moneyfollows
+      POSTGRES_USER: moneyfollows
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-demo-only}
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      test: pg_isready --username moneyfollows --dbname moneyfollows
+      interval: 2s
+      retries: 30
+
+  backend:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/moneyfollows
+      SPRING_DATASOURCE_USERNAME: moneyfollows
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-demo-only}
+      MONEYFOLLOWS_ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      MONEYFOLLOWS_ADMIN_PASSWORD: ${ADMIN_PASSWORD:-demo-admin-password}
+      MONEYFOLLOWS_PASSKEYS_DOMAIN: ${DOMAIN:-localhost}
+      MONEYFOLLOWS_PASSKEYS_ORIGINS: ${ORIGIN:-http://localhost:8088}
+      # Safari refuses Secure cookies on plain http, even on localhost. Set to true with HTTPS
+      SERVER_SERVLET_SESSION_COOKIE_SECURE: ${SECURE_COOKIES:-false}
+      # Believe the proxy about https and the client's address
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+    healthcheck:
+      # The image has no curl
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health HTTP/1.0\r\n\r\n' >&3 && grep -q '"UP"' <&3
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  web:
+    build: ${UI_DIR:-../MoneyFollowsUI}
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: http://backend:8080
+    ports:
+      - 127.0.0.1:8088:8080
+
+  # Adds two customers with some history, once, through the public API
+  demo:
+    image: curlimages/curl:8.17.0
+    depends_on:
+      web:
+        condition: service_started
+    environment:
+      URL: http://web:8080
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-demo-admin-password}
+    volumes:
+      - ./demo:/demo:ro
+    command: sh /demo/seed.sh
+
+volumes:
+  db:

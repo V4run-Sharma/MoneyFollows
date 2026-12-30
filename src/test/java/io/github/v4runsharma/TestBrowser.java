@@ -4,20 +4,21 @@ import java.net.HttpCookie;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import org.json.JSONObject;
 
 /** Keeps cookies and echoes the CSRF token, as the dashboard does. */
 class TestBrowser {
 
-  record Reply(int status, JSONObject body, String raw) {
+  record Reply(int status, JSONObject body, String raw, HttpHeaders headers) {
     String code() {
       return body.optString("code");
     }
@@ -29,7 +30,7 @@ class TestBrowser {
     this.port = port;
   }
 
-  final Map<String, String> cookies = new HashMap<>();
+  final Map<String, String> cookies = new ConcurrentHashMap<>();
   private final HttpClient client = HttpClient.newHttpClient();
 
   /** Fetches a CSRF token, which login and logout throw away. */
@@ -53,10 +54,14 @@ class TestBrowser {
     return send(request);
   }
 
-  Reply json(String method, String path, String body) throws Exception {
+  /** {@code headers} are extra ones: name, value, name, value. */
+  Reply json(String method, String path, String body, String... headers) throws Exception {
     HttpRequest.Builder request = request(path)
         .header("Content-Type", "application/json")
         .method(method, BodyPublishers.ofString(body));
+    if (headers.length > 0) {
+      request.headers(headers);
+    }
     String token = cookies.get("XSRF-TOKEN");
     if (token != null) {
       request.header("X-XSRF-TOKEN", token);
@@ -98,7 +103,8 @@ class TestBrowser {
       }
     }
     String body = response.body();
-    return new Reply(response.statusCode(), new JSONObject(body.startsWith("{") ? body : "{}"), body);
+    return new Reply(response.statusCode(), new JSONObject(body.startsWith("{") ? body : "{}"),
+        body, response.headers());
   }
 
 }

@@ -10,6 +10,7 @@ erDiagram
   customers ||--o{ accounts : "owns"
   users ||--o{ transactions : "starts"
   users ||--o{ idempotency_keys : "sends"
+  users ||--o{ passkeys : "logs in with"
   transactions ||--|{ transaction_entries : "is made of"
   accounts ||--o{ transaction_entries : "is changed by"
   transactions |o--o| idempotency_keys : "is the result of"
@@ -67,6 +68,19 @@ erDiagram
     uuid transaction_id FK, UK "set before commit"
     timestamptz created_at
   }
+  passkeys {
+    uuid id PK
+    uuid user_id FK
+    bytea credential_id UK
+    bytea public_key
+    bytea attestation_object
+    bigint signature_count
+    varchar transports
+    boolean backup_eligible
+    boolean backed_up
+    timestamptz created_at
+    timestamptz last_used_at
+  }
 ```
 
 `event_publication` also exists. It belongs to Spring Modulith and has no links to these tables.
@@ -80,6 +94,7 @@ erDiagram
 | transaction | entries | One entry for a deposit or withdrawal, two for a transfer. |
 | account | entries | An account's history is its list of entries. |
 | user + key | transaction | One key produces at most one transaction. |
+| user | passkeys | One for each device, or for each account that syncs them. |
 
 ## 3. Rules the database enforces
 
@@ -212,9 +227,30 @@ CREATE TABLE idempotency_keys (
 );
 ```
 
+**`V5__passkeys.sql`**
+
+```sql
+CREATE TABLE passkeys (
+  id                 UUID PRIMARY KEY,
+  user_id            UUID         NOT NULL REFERENCES users (id),
+  credential_id      BYTEA        NOT NULL UNIQUE,
+  public_key         BYTEA        NOT NULL,
+  attestation_object BYTEA        NOT NULL,
+  signature_count    BIGINT       NOT NULL,
+  transports         VARCHAR(100) NOT NULL,
+  backup_eligible    BOOLEAN      NOT NULL,
+  backed_up          BOOLEAN      NOT NULL,
+  created_at         TIMESTAMPTZ  NOT NULL,
+  last_used_at       TIMESTAMPTZ
+);
+
+CREATE INDEX passkeys_user_id_idx ON passkeys (user_id);
+```
+
 ## 5. Notes
 
 - **Ids:** UUID version 7, created by Hibernate. They sort by time, which keeps indexes compact.
 - **`transaction_entries.id` is a number** because history pages use it as a cursor. An entry is inserted while its account is locked, so within one account a later entry always has a higher id.
 - **`version`** backs up the row locks. If code ever saves an account from a stale copy, Hibernate throws instead of overwriting the balance.
+- **`passkeys` holds public keys only.** The private key and the biometrics never leave the device. Verifying a login needs `attestation_object`, and `signature_count` helps to detect a copied key.
 - **`email` is stored twice** on purpose: `users.email` is for logging in, `customers.email` is for contact. They start out equal.

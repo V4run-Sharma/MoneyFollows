@@ -10,6 +10,8 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.crypto.password.DelegatingPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 
@@ -22,6 +24,8 @@ class SecurityConfig {
     return http
         .authorizeHttpRequests(auth -> auth
             .requestMatchers(HttpMethod.POST, "/api/v1/auth/register").permitAll()
+            .requestMatchers(HttpMethod.POST, "/api/v1/auth/passkeys/login",
+                "/api/v1/auth/passkeys/login/options").permitAll()
             .requestMatchers("/actuator/health").permitAll()
             .anyRequest().authenticated())
         .csrf(csrf -> csrf.spa())
@@ -41,9 +45,14 @@ class SecurityConfig {
         .build();
   }
 
+  /** Stores the algorithm in front of each hash, so that a later change is possible. */
   @Bean
   PasswordEncoder passwordEncoder() {
-    return new BCryptPasswordEncoder();
+    var encoder =
+        (DelegatingPasswordEncoder) PasswordEncoderFactories.createDelegatingPasswordEncoder();
+    // For hashes that were stored without the algorithm
+    encoder.setDefaultPasswordEncoderForMatches(new BCryptPasswordEncoder());
+    return encoder;
   }
 
   @Bean

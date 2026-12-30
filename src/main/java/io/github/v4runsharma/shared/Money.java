@@ -7,6 +7,9 @@ import java.util.Currency;
 /** An amount in one currency, always held at that currency's scale so that equals is safe. */
 public record Money(BigDecimal amount, Currency currency) {
 
+  /** The only currency that is switched on. */
+  public static final Currency INR = Currency.getInstance("INR");
+
   /**
    * @throws ArithmeticException if the amount has more decimals than the currency allows
    */

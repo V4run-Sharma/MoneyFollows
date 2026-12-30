@@ -14,6 +14,7 @@ flowchart LR
   subgraph moneyfollows["MoneyFollows"]
     register(["Register"])
     login(["Log in and out"])
+    switch(["Switch user with a passkey"])
     open(["Open an account"])
     transfer(["Transfer money"])
     view(["View accounts and history"])
@@ -24,6 +25,7 @@ flowchart LR
 
   customer --> register
   customer --> login
+  customer --> switch
   customer --> open
   customer --> transfer
   customer --> view
@@ -313,6 +315,35 @@ sequenceDiagram
 ```
 
 Both failures return the same response, so it does not reveal which emails are registered.
+
+**Switching users with a passkey:**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant D as Device
+  participant B as Dashboard
+  participant P as PasskeyController
+  participant S as PasskeyService
+
+  Note over B: Asha is logged in
+  B->>P: POST /auth/passkeys/login/options
+  P-->>B: Challenge, kept in Asha's session
+  B->>D: Sign the challenge
+  D->>D: Check Ravi's fingerprint, face or PIN
+  D-->>B: Signature from Ravi's passkey
+  B->>P: POST /auth/passkeys/login
+  P->>S: Verify challenge, origin and signature
+  alt Accepted
+    P->>P: End Asha's session, start a new one for Ravi
+    P-->>B: 204 and a new session cookie
+    B->>P: GET /auth/me
+    P-->>B: 200 with Ravi and a new XSRF-TOKEN
+  else Rejected
+    P-->>B: 401 PASSKEY_REJECTED
+    Note over B: Asha stays logged in. Ravi can use the password
+  end
+```
 
 ## 7. Account status
 
